@@ -63,6 +63,10 @@ Yes, since 0.2.0. On the classic storage orders are archived out of wp_posts, wp
 
 Yes, from WooCommerce → Order Archive → Archived orders → Restore. It returns with the same ID and all its data.
 
+= WooCommerce Site Health says the order metadata table is unusually large. Can this plugin help? =
+
+Often, yes. From WooCommerce 11.4, Tools → Site Health warns HPOS stores when the order metadata table has about 1,000,000 rows or more and 200 or more rows per order. Archiving moves old orders together with all their metadata rows out of that table into the archive tables: nothing is deleted and every order can be restored. The warning goes away when the live table drops under 1,000,000 rows (the rows per order usually stay the same, because each archived order takes its own rows with it). If most rows belong to recent orders, or another plugin keeps adding rows to every order, ask your host to find that plugin first. Site Health reads database estimates, so it can take a while to update. Tested on WooCommerce 11.4 beta with 1.3 million metadata rows: after archiving 190 old orders the table had 512,424 rows and the check passed; restoring them brought every row back.
+
 = What happens to product stock when I archive or restore an order? =
 
 Nothing: stock is not touched. Archiving and restoring move the order's rows between tables; the order keeps its status, and no status change or stock event is fired, so WooCommerce does not reduce or increase stock again. Tested on HPOS and classic storage (stock identical before archiving, after archiving and after restoring).
