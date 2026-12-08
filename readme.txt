@@ -2,7 +2,7 @@
 Contributors: nextial
 Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 0.3.1
 License: GPLv2 or later
