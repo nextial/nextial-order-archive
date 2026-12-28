@@ -114,6 +114,29 @@ class Nextial_OA_Runner {
 	}
 
 	/**
+	 * A run that says "running" but has no batch waiting or in progress: the
+	 * batch died halfway (time or memory limit, server restart) or the plugin
+	 * was deactivated meanwhile. Nothing is half-moved (each batch is one
+	 * transaction), but nothing would ever start the next batch either.
+	 *
+	 * @param array|null $run Run state; default the current one.
+	 */
+	public static function is_interrupted( $run = null ) {
+		$run = null === $run ? self::run() : $run;
+		return $run && 'running' === $run['status'] && function_exists( 'as_next_scheduled_action' )
+			&& false === as_next_scheduled_action( self::HOOK_BATCH, array(), self::GROUP );
+	}
+
+	/** Go on with an interrupted run (archive or restore) from where it was. */
+	public static function resume() {
+		if ( ! self::is_interrupted() || true !== Nextial_OA_Archiver::check_environment() ) {
+			return false;
+		}
+		as_enqueue_async_action( self::HOOK_BATCH, array(), self::GROUP );
+		return true;
+	}
+
+	/**
 	 * Start a background run.
 	 *
 	 * @param string $mode 'archive' (apply the rule) or 'restore' (bring back
@@ -125,7 +148,7 @@ class Nextial_OA_Runner {
 			return false;
 		}
 		$current = self::run();
-		if ( $current && 'running' === $current['status'] && ( time() - (int) $current['started'] ) < 6 * HOUR_IN_SECONDS ) {
+		if ( $current && 'running' === $current['status'] && ( time() - (int) $current['started'] ) < 6 * HOUR_IN_SECONDS && ! self::is_interrupted( $current ) ) {
 			return false; // Already running.
 		}
 		update_option(
@@ -162,6 +185,8 @@ class Nextial_OA_Runner {
 			$run = self::run();
 			if ( ! $run || 'running' !== $run['status'] ) {
 				self::start();
+			} else {
+				self::resume(); // Does nothing if the run is alive.
 			}
 		}
 	}

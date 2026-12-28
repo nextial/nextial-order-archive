@@ -17,6 +17,7 @@ class Nextial_OA_Admin {
 		add_action( 'admin_post_nextial_oa_save', array( __CLASS__, 'action_save' ) );
 		add_action( 'admin_post_nextial_oa_start', array( __CLASS__, 'action_start' ) );
 		add_action( 'admin_post_nextial_oa_stop', array( __CLASS__, 'action_stop' ) );
+		add_action( 'admin_post_nextial_oa_resume', array( __CLASS__, 'action_resume' ) );
 		add_action( 'admin_post_nextial_oa_restore', array( __CLASS__, 'action_restore' ) );
 		add_action( 'admin_post_nextial_oa_restore_bulk', array( __CLASS__, 'action_restore_bulk' ) );
 		add_action( 'admin_post_nextial_oa_restore_all', array( __CLASS__, 'action_restore_all' ) );
@@ -158,6 +159,14 @@ class Nextial_OA_Admin {
 			self::done( 'error', __( 'Could not start: check the requirements at the top of this page.', 'nextial-order-archive' ) );
 		}
 		self::done( 'success', __( 'Archiving started in the background, in small batches. Reload this page to follow the progress.', 'nextial-order-archive' ) );
+	}
+
+	public static function action_resume() {
+		self::guard( 'nextial_oa_resume' );
+		if ( ! Nextial_OA_Runner::resume() ) {
+			self::done( 'error', __( 'Could not start: another run is in progress, or the requirements at the top of this page are not met.', 'nextial-order-archive' ) );
+		}
+		self::done( 'success', __( 'The run goes on in the background, in small batches. Reload this page to follow the progress.', 'nextial-order-archive' ) );
 	}
 
 	public static function action_stop() {
@@ -460,6 +469,17 @@ class Nextial_OA_Admin {
 					}
 					?>
 				</strong></p>
+				<?php if ( Nextial_OA_Runner::is_interrupted( $run ) ) : ?>
+					<div class="notice notice-warning inline" id="nxoa-interrupted"><p>
+						<?php esc_html_e( 'This run was interrupted (for example by a server time or memory limit, or because the plugin was deactivated). No order is half-moved.', 'nextial-order-archive' ); ?>
+						<?php
+						if ( $rule['auto'] ) {
+							esc_html_e( 'The nightly run will go on from here, or you can continue now.', 'nextial-order-archive' );
+						}
+						?>
+					</p></div>
+					<p><?php self::post_button( 'nextial_oa_resume', __( 'Continue', 'nextial-order-archive' ), array(), 'button button-primary' ); ?></p>
+				<?php endif; ?>
 				<p><?php self::post_button( 'nextial_oa_stop', __( 'Stop', 'nextial-order-archive' ) ); ?></p>
 			<?php else : ?>
 				<?php if ( $run ) : ?>

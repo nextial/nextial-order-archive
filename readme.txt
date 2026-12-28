@@ -4,7 +4,7 @@ Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.3.1
+Stable tag: 0.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -28,6 +28,7 @@ https://youtu.be/QfCGkjeeZkA
 * **Customers still see their old orders**: an "Archived orders" tab in My Account lists them, read-only, with items, totals, refunds and addresses. Only the customer's own orders, and only if they have any. You can switch it off.
 * **Restore in one click, or in bulk**: tick the orders you want back, or restore every order matching your search (or the whole archive) in background batches. Orders come back with the same ID, items, notes and refunds, and a restored order is never archived again automatically.
 * **Reports keep their history**: WooCommerce Analytics tables are not touched.
+* **Customers keep their history**: total spent, number of orders and the "verified owner" badge on reviews still count archived orders.
 * **Privacy requests include archived orders**: the WordPress tools under Tools → Export/Erase Personal Data find archived orders too, with the same rules WooCommerce uses for live ones.
 
 = Safe by design =
@@ -79,6 +80,10 @@ Yes, free: tick several orders and press "Restore selected", or press "Restore a
 
 Nothing: WooCommerce Analytics keeps its own tables, which this plugin never changes.
 
+= Do archived orders still count for the customer? =
+
+Yes, since 0.3.2: WooCommerce's total spent, number of orders and "has this customer bought this product?" (the "verified owner" badge, and shops that accept reviews from verified owners only) include archived orders. Other plugins that read the live order tables directly do not see archived orders. If you deactivate this plugin, WooCommerce counts live orders only.
+
 = What if I uninstall the plugin? =
 
 Settings are removed, the archive tables are kept. Reinstall the plugin to search or restore archived orders.
@@ -94,6 +99,10 @@ Archived orders are included. WordPress → Tools → Export Personal Data adds 
 = How do I know the nightly run really happens? =
 The Order Archive page shows the next automatic run. If WP-Cron stops (a common cause of "past-due" scheduled actions), the run cannot start: after 2 hours you get a warning on the Order Archive page and on WooCommerce → Orders, with a link to the past-due actions in Tools → Scheduled Actions.
 
+= What happens if a run is interrupted? =
+
+No order is half-moved: the batch that was running is rolled back by the database. Since 0.3.2 the next nightly run goes on by itself, and the Order Archive page says that the run was interrupted, with a "Continue" button.
+
 = Is it safe on a big store? =
 
 Each batch runs in one database transaction and every row count is checked before the live rows are removed; if anything differs, the batch is rolled back. Use the preview first and make a database backup before the first run.
@@ -106,6 +115,12 @@ Each batch runs in one database transaction and every row count is checked befor
 4. Archived orders found by the normal WooCommerce order search.
 
 == Changelog ==
+
+= 0.3.2 =
+* Fix: a run interrupted halfway (server time or memory limit, restart, or the plugin deactivated meanwhile) stayed "Running" for good, and the nightly run never started again. Now the next nightly run goes on from there, and the Order Archive page says what happened, with a "Continue" button. No order was lost or half-moved. If you use the nightly run, please update.
+* Fix: WooCommerce counted only live orders for a customer. After archiving, total spent and number of orders dropped the next time WooCommerce worked them out, reviews by old customers lost the "verified owner" badge, and shops that accept reviews from verified owners only refused them. Archived orders are now included, and totals already saved too low are worked out again after the update.
+* Fix: if an update of WooCommerce, WordPress or another plugin added a column to the order tables, or made one larger, after the archive was created, the value of that column was lost or cut when an order was archived. The archive tables are now brought up to date first; if that is not possible, nothing is moved.
+* Tested on WooCommerce 11.4.1 and 8.2.0, with HPOS and with the classic storage.
 
 = 0.3.1 =
 * New: the Order Archive page shows when the next automatic (nightly) run is due.

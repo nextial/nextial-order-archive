@@ -161,6 +161,88 @@ class Nextial_OA_Archiver {
 	}
 
 	/**
+	 * How much a column type can hold: array( family, size ), or null for
+	 * types that are left alone.
+	 */
+	private static function capacity( $type ) {
+		$type  = strtolower( (string) $type );
+		$fixed = array(
+			'tinyint'    => array( 'int', 1 ),
+			'smallint'   => array( 'int', 2 ),
+			'mediumint'  => array( 'int', 3 ),
+			'int'        => array( 'int', 4 ),
+			'bigint'     => array( 'int', 8 ),
+			'tinytext'   => array( 'text', 255 ),
+			'text'       => array( 'text', 65535 ),
+			'mediumtext' => array( 'text', 16777215 ),
+			'longtext'   => array( 'text', 4294967295 ),
+		);
+		if ( preg_match( '/^(?:var)?char\((\d+)\)/', $type, $m ) ) {
+			return array( 'text', (int) $m[1] );
+		}
+		$name = preg_replace( '/[^a-z].*$/', '', $type );
+		return $fixed[ $name ] ?? null;
+	}
+
+	/**
+	 * Bring the archive tables up to date with the live ones before orders go
+	 * in: columns added by a later WooCommerce, WordPress or plugin update are
+	 * added, text and number columns made larger are made larger here too.
+	 * Without this their values would be lost or cut when an order is archived.
+	 *
+	 * @return string '' or why orders must not be archived now.
+	 */
+	private static function sync_columns() {
+		global $wpdb;
+		foreach ( self::tables() as $t ) {
+			$live    = $t['table'];
+			$archive = self::archive_table( $live );
+			$todo    = self::column_gaps( $live, $archive );
+			if ( ! $todo ) {
+				continue;
+			}
+			$create = (string) $wpdb->get_var( "SHOW CREATE TABLE `{$live}`", 1 );
+			foreach ( $todo as $column => $verb ) {
+				if ( preg_match( '/^\s*(`' . preg_quote( $column, '/' ) . '` .+?),?$/m', $create, $m ) ) {
+					$def = str_ireplace( ' AUTO_INCREMENT', '', $m[1] );
+					$wpdb->query( "ALTER TABLE `{$archive}` {$verb} COLUMN {$def}" );
+				}
+			}
+			$left = self::column_gaps( $live, $archive );
+			if ( $left ) {
+				return sprintf( 'The archive table %1$s could not be updated to match %2$s (columns: %3$s); nothing was moved. %4$s', $archive, $live, implode( ', ', array_keys( $left ) ), $wpdb->last_error );
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Live columns the archive lacks ('ADD') or holds in a smaller type ('MODIFY').
+	 *
+	 * @return array<string,string>
+	 */
+	private static function column_gaps( $live, $archive ) {
+		global $wpdb;
+		$have = array();
+		foreach ( (array) $wpdb->get_results( "SHOW COLUMNS FROM `{$archive}`", ARRAY_A ) as $c ) {
+			$have[ $c['Field'] ] = $c['Type'];
+		}
+		$gaps = array();
+		foreach ( (array) $wpdb->get_results( "SHOW COLUMNS FROM `{$live}`", ARRAY_A ) as $c ) {
+			if ( ! isset( $have[ $c['Field'] ] ) ) {
+				$gaps[ $c['Field'] ] = 'ADD';
+				continue;
+			}
+			$a = self::capacity( $c['Type'] );
+			$b = self::capacity( $have[ $c['Field'] ] );
+			if ( $a && $b && $a[0] === $b[0] && $a[1] > $b[1] ) {
+				$gaps[ $c['Field'] ] = 'MODIFY';
+			}
+		}
+		return $gaps;
+	}
+
+	/**
 	 * Columns present in both tables, so a WooCommerce schema change never
 	 * breaks a copy (new columns get their default value on restore).
 	 */
@@ -457,6 +539,13 @@ class Nextial_OA_Archiver {
 		$order_ids = array_values( array_unique( array_filter( array_map( 'intval', $order_ids ) ) ) );
 		if ( empty( $order_ids ) ) {
 			return array( 'ok' => true, 'moved' => 0, 'error' => '' );
+		}
+		if ( 'archive' === $direction ) {
+			$gap = self::sync_columns();
+			if ( '' !== $gap ) {
+				Nextial_OA_Log::add( $direction, 0, $gap );
+				return array( 'ok' => false, 'moved' => 0, 'error' => $gap );
+			}
 		}
 		$t = self::tables();
 		$c = self::cols();
