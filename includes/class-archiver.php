@@ -528,18 +528,33 @@ class Nextial_OA_Archiver {
 		return self::move( $order_ids, 'restore' );
 	}
 
+	/**
+	 * Name of the "one move at a time" lock. MySQL locks are server-wide, so the
+	 * name is made for this site: another shop on the same server must not wait.
+	 *
+	 * @return string
+	 */
+	public static function lock_name() {
+		global $wpdb;
+		// Order Archive Pro before 0.7.6 asks for the old name: use the same one.
+		if ( defined( 'NEXTIAL_OAP_VERSION' ) && version_compare( NEXTIAL_OAP_VERSION, '0.7.6', '<' ) ) {
+			return 'nextial_oa_move';
+		}
+		return 'nextial_oa_' . md5( DB_NAME . '|' . $wpdb->prefix );
+	}
+
 	private static function move( array $order_ids, $direction ) {
 		global $wpdb;
 		// One move at a time on this site: counts, checks and the transaction
 		// all happen under the lock (two runs could otherwise deadlock).
-		$lock = (int) $wpdb->get_var( "SELECT GET_LOCK('nextial_oa_move', 15)" );
+		$lock = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', self::lock_name() ) );
 		if ( 1 !== $lock ) {
 			return array( 'ok' => false, 'moved' => 0, 'error' => 'Another archive or restore is running; try again in a moment.' );
 		}
 		try {
 			return self::move_locked( $order_ids, $direction );
 		} finally {
-			$wpdb->query( "SELECT RELEASE_LOCK('nextial_oa_move')" );
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::lock_name() ) );
 		}
 	}
 

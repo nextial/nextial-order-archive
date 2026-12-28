@@ -4,7 +4,7 @@ Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.3.4
+Stable tag: 0.3.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -115,6 +115,9 @@ Each batch runs in one database transaction and every row count is checked befor
 4. Archived orders found by the normal WooCommerce order search.
 
 == Changelog ==
+
+= 0.3.5 =
+* Fix: two shops on the same database server that archived or restored at the same moment waited for each other, and after 15 seconds one of them reported an error for that batch. Now each shop only waits for its own runs. With Order Archive Pro this needs Pro 0.7.6.
 
 = 0.3.4 =
 * Fix: on shops with more than 20,000 matching orders the preview stopped counting at 20,000. Now it counts them all.
