@@ -10,6 +10,6 @@
 
 defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
-foreach ( array( 'nextial_oa_rule', 'nextial_oa_run', 'nextial_oa_log', 'nextial_oa_myaccount', 'nextial_oa_rewrite', 'nextial_oa_moved_at', 'nextial_oa_customer_refresh' ) as $nextial_oa_option ) {
+foreach ( array( 'nextial_oa_rule', 'nextial_oa_run', 'nextial_oa_log', 'nextial_oa_myaccount', 'nextial_oa_rewrite', 'nextial_oa_moved_at', 'nextial_oa_customer_refresh', 'nextial_oa_privacy_clean' ) as $nextial_oa_option ) {
 	delete_option( $nextial_oa_option );
 }

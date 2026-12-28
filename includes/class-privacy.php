@@ -16,9 +16,16 @@ class Nextial_OA_Privacy {
 	/** Orders handled per page of a request. */
 	const PER_PAGE = 10;
 
+	/** One-time clean-up of orders anonymised by 0.3.2 or older. */
+	const HOOK_CLEAN = 'nextial_oa_privacy_clean';
+	const OPT_CLEAN  = 'nextial_oa_privacy_clean';
+	const CLEAN_SIZE = 200;
+
 	public static function init() {
 		add_filter( 'wp_privacy_personal_data_exporters', array( __CLASS__, 'register_exporter' ), 12 );
 		add_filter( 'wp_privacy_personal_data_erasers', array( __CLASS__, 'register_eraser' ), 12 );
+		add_action( 'init', array( __CLASS__, 'schedule_clean' ), 30 );
+		add_action( self::HOOK_CLEAN, array( __CLASS__, 'clean_old' ) );
 	}
 
 	public static function register_exporter( $exporters ) {
@@ -43,13 +50,18 @@ class Nextial_OA_Privacy {
 	 *
 	 * @param string $email_address E-mail from the request.
 	 * @param int    $page          1-based page.
+	 * @param int[]  $ids           Orders to leave out, or (with $only) the only orders to look at.
+	 * @param bool   $only          Use $ids as the only orders to look at.
 	 * @return int[] Order IDs.
 	 */
-	private static function order_ids( $email_address, $page ) {
+	private static function order_ids( $email_address, $page, array $ids = array(), $only = false ) {
 		global $wpdb;
+		if ( $only && ! $ids ) {
+			return array();
+		}
 		if ( Nextial_OA_Archiver::is_legacy() ) {
 			$user = get_user_by( 'email', $email_address );
-			return Nextial_OA_Archiver::legacy_archived_ids_for( $user instanceof WP_User ? (int) $user->ID : 0, (string) $email_address, self::PER_PAGE, ( max( 1, (int) $page ) - 1 ) * self::PER_PAGE );
+			return Nextial_OA_Archiver::legacy_archived_ids_for( $user instanceof WP_User ? (int) $user->ID : 0, (string) $email_address, self::PER_PAGE, ( max( 1, (int) $page ) - 1 ) * self::PER_PAGE, $ids, $only );
 		}
 		$o = Nextial_OA_Archiver::archive_table( $wpdb->prefix . 'wc_orders' );
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $o ) ) !== $o ) {
@@ -59,11 +71,12 @@ class Nextial_OA_Privacy {
 		$user   = get_user_by( 'email', $email_address );
 		$offset = ( max( 1, (int) $page ) - 1 ) * self::PER_PAGE;
 		$uid    = $user instanceof WP_User ? (int) $user->ID : 0;
+		$in     = Nextial_OA_Archiver::in_sql( 'o.id', $ids, $only );
 		return array_map(
 			'intval',
 			$wpdb->get_col(
 				$wpdb->prepare(
-					"SELECT o.id FROM `{$o}` o WHERE o.type = 'shop_order' AND ( o.billing_email = %s OR ( %d > 0 AND o.customer_id = %d ) OR EXISTS ( SELECT 1 FROM `{$a}` a WHERE a.order_id = o.id AND a.email = %s ) ) ORDER BY o.id ASC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					"SELECT o.id FROM `{$o}` o WHERE o.type = 'shop_order' AND ( o.billing_email = %s OR ( %d > 0 AND o.customer_id = %d ) OR EXISTS ( SELECT 1 FROM `{$a}` a WHERE a.order_id = o.id AND a.email = %s ) ){$in} ORDER BY o.id ASC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 					$email_address,
 					$uid,
 					$uid,
@@ -202,7 +215,19 @@ class Nextial_OA_Privacy {
 		// When data really is removed, an anonymised order no longer matches
 		// the request, so every call takes the first page of what is left.
 		// Skipping pages would leave the last orders untouched.
-		$ids      = self::order_ids( $email_address, $enabled ? 1 : $page );
+		$keep = array();
+		if ( $enabled ) {
+			/**
+			 * Archived orders an erasure request must not change, for example
+			 * because of a dispute. They are reported as retained.
+			 *
+			 * @since 0.3.3
+			 * @param int[]  $keep          Order IDs.
+			 * @param string $email_address E-mail from the request.
+			 */
+			$keep = array_values( array_unique( array_filter( array_map( 'intval', (array) apply_filters( 'nextial_oa_privacy_keep_orders', array(), $email_address ) ) ) ) );
+		}
+		$ids      = self::order_ids( $email_address, $enabled ? 1 : $page, $keep );
 		$response = array(
 			'items_removed'  => false,
 			'items_retained' => false,
@@ -210,7 +235,7 @@ class Nextial_OA_Privacy {
 			'done'           => count( $ids ) < self::PER_PAGE,
 		);
 		if ( empty( $ids ) ) {
-			return $response;
+			return self::report_kept( $response, $email_address, $keep );
 		}
 		if ( ! $enabled ) {
 			$response['items_retained'] = true;
@@ -236,6 +261,30 @@ class Nextial_OA_Privacy {
 			count( $ids )
 		);
 		Nextial_OA_Log::add( 'anonymise', count( $ids ), '' );
+		return self::report_kept( $response, $email_address, $keep );
+	}
+
+	/** On the last page of a request, say which of this person's orders were kept. */
+	private static function report_kept( array $response, $email_address, array $keep ) {
+		if ( ! $response['done'] ) {
+			return $response;
+		}
+		$kept = array();
+		for ( $page = 1; $page <= 100; $page++ ) {
+			$ids  = self::order_ids( $email_address, $page, $keep, true );
+			$kept = array_merge( $kept, $ids );
+			if ( count( $ids ) < self::PER_PAGE ) {
+				break;
+			}
+		}
+		if ( $kept ) {
+			$response['items_retained'] = true;
+			$response['messages'][]     = sprintf(
+				/* translators: %s: order numbers, for example "#12, #15" */
+				__( 'Archived orders on legal hold, not changed: %s.', 'nextial-order-archive' ),
+				'#' . implode( ', #', $kept )
+			);
+		}
 		return $response;
 	}
 
@@ -265,7 +314,7 @@ class Nextial_OA_Privacy {
 		if ( empty( $ids ) ) {
 			return false;
 		}
-		$changed = false;
+		$changed = self::clear_rest( $ids, $order_id );
 		foreach ( $ids as $id ) {
 			$row = $wpdb->get_row( $wpdb->prepare( "SELECT billing_email, ip_address, user_agent, transaction_id, customer_id FROM `{$o}` WHERE id = %d", $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			if ( ! $row ) {
@@ -339,7 +388,7 @@ class Nextial_OA_Privacy {
 				$types[ "_{$at}_{$f}" ] = 'email' === $f ? 'email' : ( 'phone' === $f ? 'phone' : ( 'state' === $f ? 'address_state' : 'text' ) );
 			}
 		}
-		$changed = false;
+		$changed = self::clear_rest( $ids, $order_id );
 		foreach ( $ids as $id ) {
 			foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM `{$pm}` WHERE post_id = %d", $id ), ARRAY_A ) as $m ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				if ( '_customer_user' === $m['meta_key'] ) {
@@ -357,6 +406,131 @@ class Nextial_OA_Privacy {
 			Nextial_OA_Archiver::flush_cache( $id );
 		}
 		return $changed;
+	}
+
+	/**
+	 * The other places where an order keeps personal data, treated as
+	 * WooCommerce treats them on a live order: the address index (name,
+	 * address and e-mail in one line, used by the order search), the payer
+	 * details saved by payment plugins, the coupon usage list, the notes.
+	 *
+	 * @param int[] $ids      The order and its refunds.
+	 * @param int   $order_id The order.
+	 * @param bool  $live     Work on the live tables (orders already restored).
+	 * @return bool True when something changed.
+	 */
+	private static function clear_rest( array $ids, $order_id, $live = false ) {
+		global $wpdb;
+		$t = array();
+		foreach ( Nextial_OA_Archiver::tables() as $k => $def ) {
+			$t[ $k ] = $live ? $def['table'] : Nextial_OA_Archiver::archive_table( $def['table'] );
+		}
+		$key  = Nextial_OA_Archiver::cols()['meta_key'];
+		$pk   = Nextial_OA_Archiver::is_legacy() ? 'meta_id' : 'id';
+		$in   = implode( ',', array_map( 'intval', $ids ) );
+		$meta = array(
+			'_billing_address_index'   => '',
+			'_shipping_address_index'  => '',
+			'_coupon_usage_identities' => '',
+		);
+		/** This filter is documented in WooCommerce (class-wc-privacy-erasers.php). */
+		$payer = apply_filters( // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			'woocommerce_privacy_remove_order_personal_data_meta',
+			array(
+				'Payer first name'     => 'text',
+				'Payer last name'      => 'text',
+				'Payer PayPal address' => 'email',
+				'Transaction ID'       => 'numeric_id',
+			)
+		);
+		$meta += array_filter( is_array( $payer ) ? $payer : array() );
+		$keys  = "'" . implode( "','", array_map( 'esc_sql', array_map( 'strval', array_keys( $meta ) ) ) ) . "'";
+		$done  = false;
+		foreach ( $wpdb->get_results( "SELECT {$pk} AS mid, meta_key, meta_value FROM `{$t['meta']}` WHERE {$key} IN ({$in}) AND meta_key IN ({$keys}) AND meta_value <> ''", ARRAY_A ) as $m ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$new = $meta[ $m['meta_key'] ] ? self::anon( $meta[ $m['meta_key'] ], $m['meta_value'] ) : '';
+			if ( (string) $new !== (string) $m['meta_value'] ) {
+				$done = (bool) $wpdb->update( $t['meta'], array( 'meta_value' => $new ), array( $pk => (int) $m['mid'] ) ) || $done; // phpcs:ignore WordPress.DB.SlowDBQuery
+			}
+		}
+		$wpdb->query( "DELETE FROM `{$t['notemeta']}` WHERE comment_id IN ( SELECT comment_ID FROM `{$t['notes']}` WHERE comment_post_ID IN ({$in}) AND comment_type = 'order_note' )" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$done = (bool) $wpdb->query( "DELETE FROM `{$t['notes']}` WHERE comment_post_ID IN ({$in}) AND comment_type = 'order_note'" ) || $done; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// The mark WooCommerce leaves on an anonymised order.
+		if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM `{$t['meta']}` WHERE {$key} = %d AND meta_key = '_anonymized' LIMIT 1", $order_id ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$mark = array( $key => (int) $order_id, 'meta_key' => '_anonymized', 'meta_value' => 'yes' ); // phpcs:ignore WordPress.DB.SlowDBQuery
+			$wpdb->insert( Nextial_OA_Archiver::tables()['meta']['table'], $mark );
+			$mid = (int) $wpdb->insert_id;
+			if ( ! $live && $mid ) {
+				// A row ID taken from the live table: an ID made up by the archive
+				// table would sooner or later clash with the row of a live order.
+				$wpdb->delete( Nextial_OA_Archiver::tables()['meta']['table'], array( $pk => $mid ) );
+				$wpdb->insert( $t['meta'], array( $pk => $mid ) + $mark );
+			}
+		}
+		foreach ( $ids as $id ) {
+			Nextial_OA_Archiver::flush_cache( $id );
+		}
+		return $done;
+	}
+
+	/** Queue the clean-up, once, after the update to 0.3.3. */
+	public static function schedule_clean() {
+		if ( '1' === (string) get_option( self::OPT_CLEAN, '' ) || ! function_exists( 'as_next_scheduled_action' ) ) {
+			return;
+		}
+		if ( ! as_next_scheduled_action( self::HOOK_CLEAN, array(), Nextial_OA_Runner::GROUP ) ) {
+			as_enqueue_async_action( self::HOOK_CLEAN, array(), Nextial_OA_Runner::GROUP );
+		}
+	}
+
+	/**
+	 * Orders anonymised by 0.3.2 or older still had the address index and the
+	 * notes: finish the job, in the archive and on orders restored since.
+	 */
+	public static function clean_old() {
+		$left = 0;
+		foreach ( array( false, true ) as $live ) {
+			$ids = self::half_anonymised( $live );
+			foreach ( $ids as $id ) {
+				self::clear_rest( self::with_refunds( $id, $live ), $id, $live );
+			}
+			$left = max( $left, count( $ids ) );
+		}
+		if ( $left < self::CLEAN_SIZE ) {
+			update_option( self::OPT_CLEAN, '1', true );
+		} elseif ( function_exists( 'as_enqueue_async_action' ) ) {
+			as_enqueue_async_action( self::HOOK_CLEAN, array(), Nextial_OA_Runner::GROUP );
+		}
+	}
+
+	/** Orders with anonymised addresses but without WooCommerce's mark. */
+	private static function half_anonymised( $live ) {
+		global $wpdb;
+		$c      = Nextial_OA_Archiver::cols();
+		$legacy = Nextial_OA_Archiver::is_legacy();
+		$t      = array();
+		foreach ( Nextial_OA_Archiver::tables() as $k => $def ) {
+			$t[ $k ] = $live ? $def['table'] : Nextial_OA_Archiver::archive_table( $def['table'] );
+		}
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $t['orders'] ) ) !== $t['orders'] ) {
+			return array();
+		}
+		$anon = "'" . implode( "','", array_map( 'esc_sql', array_unique( array( 'deleted@site.invalid', '[deleted]', self::anon( 'email', 'x@example.com' ), self::anon( 'text', 'x' ) ) ) ) ) . "'";
+		$who  = $legacy
+			? "EXISTS ( SELECT 1 FROM `{$t['meta']}` a WHERE a.post_id = o.ID AND a.meta_key IN ('_billing_email','_billing_first_name','_billing_last_name','_billing_address_1') AND a.meta_value IN ({$anon}) )"
+			: "( o.billing_email IN ({$anon}) OR EXISTS ( SELECT 1 FROM `{$t['addresses']}` a WHERE a.order_id = o.id AND ( a.first_name IN ({$anon}) OR a.last_name IN ({$anon}) OR a.address_1 IN ({$anon}) ) ) )";
+		if ( $live ) {
+			$who .= " AND EXISTS ( SELECT 1 FROM `{$t['meta']}` r WHERE r.{$c['meta_key']} = o.{$c['id']} AND r.meta_key = '_nextial_oa_restored' )";
+		}
+		return array_map( 'intval', $wpdb->get_col( "SELECT o.{$c['id']} FROM `{$t['orders']}` o WHERE o.{$c['type']} = 'shop_order' AND {$who} AND NOT EXISTS ( SELECT 1 FROM `{$t['meta']}` m WHERE m.{$c['meta_key']} = o.{$c['id']} AND m.meta_key = '_anonymized' ) ORDER BY o.{$c['id']} ASC LIMIT " . (int) self::CLEAN_SIZE ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+	}
+
+	/** An order and its refunds. */
+	private static function with_refunds( $order_id, $live ) {
+		global $wpdb;
+		$c = Nextial_OA_Archiver::cols();
+		$o = Nextial_OA_Archiver::tables()['orders']['table'];
+		$o = $live ? $o : Nextial_OA_Archiver::archive_table( $o );
+		return array_merge( array( (int) $order_id ), array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT {$c['id']} FROM `{$o}` WHERE {$c['parent']} = %d AND {$c['type']} = 'shop_order_refund'", $order_id ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 	}
 
 	/** Anonymised value for one field; empty values stay empty. */

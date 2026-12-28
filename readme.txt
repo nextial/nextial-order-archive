@@ -4,7 +4,7 @@ Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.3.2
+Stable tag: 0.3.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -94,7 +94,7 @@ Yes. From 0.1.1 an "Archived orders" tab appears in the customer's My Account pa
 
 = What about GDPR requests (export and erase personal data)? =
 
-Archived orders are included. WordPress → Tools → Export Personal Data adds a section "Archived orders" with the order, its items and the addresses. Tools → Erase Personal Data anonymises archived orders exactly when WooCommerce would anonymise live ones: only if "Remove personal data from orders on request" is on in WooCommerce → Settings → Accounts & Privacy. Totals, items, dates and country stay, so reports and accounting still add up.
+Archived orders are included. WordPress → Tools → Export Personal Data adds a section "Archived orders" with the order, its items and the addresses. Tools → Erase Personal Data anonymises archived orders exactly when WooCommerce would anonymise live ones: only if "Remove personal data from orders on request" is on in WooCommerce → Settings → Accounts & Privacy. Totals, items, dates and country stay, so reports and accounting still add up. Order notes are deleted, as WooCommerce does.
 
 = How do I know the nightly run really happens? =
 The Order Archive page shows the next automatic run. If WP-Cron stops (a common cause of "past-due" scheduled actions), the run cannot start: after 2 hours you get a warning on the Order Archive page and on WooCommerce → Orders, with a link to the past-due actions in Tools → Scheduled Actions.
@@ -115,6 +115,11 @@ Each batch runs in one database transaction and every row count is checked befor
 4. Archived orders found by the normal WooCommerce order search.
 
 == Changelog ==
+
+= 0.3.3 =
+* Fix (privacy): after an erasure request, archived orders still had the customer's name, address and e-mail in the address index WooCommerce keeps for its order search, and the order notes. Now they are removed, together with the payer details saved by payment plugins, as WooCommerce does for live orders. After the update, archived orders that were already anonymised are cleaned once in the background, also if you restored them since. Orders WooCommerce anonymised itself were not affected.
+* New for developers: the `nextial_oa_privacy_keep_orders` filter lists archived orders an erasure request must not change (Order Archive Pro uses it for orders on legal hold). The request reports them as retained.
+* Tested on WooCommerce 11.4.1 and 8.2.0, with HPOS and with the classic storage.
 
 = 0.3.2 =
 * Fix: a run interrupted halfway (server time or memory limit, restart, or the plugin deactivated meanwhile) stayed "Running" for good, and the nightly run never started again. Now the next nightly run goes on from there, and the Order Archive page says what happened, with a "Continue" button. No order was lost or half-moved. If you use the nightly run, please update.

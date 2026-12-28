@@ -882,13 +882,19 @@ class Nextial_OA_Archiver {
 		);
 	}
 
+	/** " AND column NOT IN (…)" for a list of IDs, " AND column IN (…)" with $only; '' for no IDs. */
+	public static function in_sql( $column, array $ids, $only = false ) {
+		return $ids ? " AND {$column} " . ( $only ? 'IN' : 'NOT IN' ) . ' (' . implode( ',', array_map( 'intval', $ids ) ) . ')' : '';
+	}
+
 	/**
 	 * Classic archive: IDs of a person's archived orders, matched by
-	 * customer ID or by billing/shipping e-mail. Oldest first.
+	 * customer ID or by billing/shipping e-mail. Oldest first. $ids and
+	 * $only as in in_sql().
 	 *
 	 * @return int[]
 	 */
-	public static function legacy_archived_ids_for( $user_id, $email, $limit, $offset = 0 ) {
+	public static function legacy_archived_ids_for( $user_id, $email, $limit, $offset = 0, array $ids = array(), $only = false ) {
 		global $wpdb;
 		$p  = self::archive_table( $wpdb->posts );
 		$pm = self::archive_table( $wpdb->postmeta );
@@ -897,11 +903,12 @@ class Nextial_OA_Archiver {
 		}
 		$user_id = (int) $user_id;
 		$email   = (string) $email;
+		$in      = self::in_sql( 'p.ID', $ids, $only );
 		return array_map(
 			'intval',
 			$wpdb->get_col(
 				$wpdb->prepare(
-					"SELECT p.ID FROM `{$p}` p WHERE p.post_type = 'shop_order' AND EXISTS ( SELECT 1 FROM `{$pm}` m WHERE m.post_id = p.ID AND ( ( %d > 0 AND m.meta_key = '_customer_user' AND m.meta_value = %s ) OR ( %s <> '' AND m.meta_key IN ('_billing_email','_shipping_email') AND m.meta_value = %s ) ) ) ORDER BY p.ID ASC LIMIT %d OFFSET %d",
+					"SELECT p.ID FROM `{$p}` p WHERE p.post_type = 'shop_order'{$in} AND EXISTS ( SELECT 1 FROM `{$pm}` m WHERE m.post_id = p.ID AND ( ( %d > 0 AND m.meta_key = '_customer_user' AND m.meta_value = %s ) OR ( %s <> '' AND m.meta_key IN ('_billing_email','_shipping_email') AND m.meta_value = %s ) ) ) ORDER BY p.ID ASC LIMIT %d OFFSET %d",
 					$user_id,
 					(string) $user_id,
 					$email,

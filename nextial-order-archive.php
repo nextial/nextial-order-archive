@@ -2,7 +2,7 @@
 /**
  * Plugin Name:          Nextial Order Archive – Archive Old Orders for WooCommerce
  * Description:          Keeps the WooCommerce Orders screen fast: moves old, finished orders into archive tables (HPOS or classic storage), keeps them searchable and restores any order in one click.
- * Version:              0.3.2
+ * Version:              0.3.3
  * Requires at least:    6.5
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -18,7 +18,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'NEXTIAL_OA_VERSION', '0.3.2' );
+define( 'NEXTIAL_OA_VERSION', '0.3.3' );
 define( 'NEXTIAL_OA_FILE', __FILE__ );
 define( 'NEXTIAL_OA_DIR', plugin_dir_path( __FILE__ ) );
 
@@ -56,6 +56,7 @@ register_deactivation_hook(
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			as_unschedule_all_actions( Nextial_OA_Runner::HOOK_BATCH, array(), Nextial_OA_Runner::GROUP );
 			as_unschedule_all_actions( Nextial_OA_Runner::HOOK_DAILY, array(), Nextial_OA_Runner::GROUP );
+			as_unschedule_all_actions( Nextial_OA_Privacy::HOOK_CLEAN, array(), Nextial_OA_Runner::GROUP );
 		}
 	}
 );
