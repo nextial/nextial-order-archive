@@ -452,7 +452,7 @@ class Nextial_OA_Privacy {
 				$done = (bool) $wpdb->update( $t['meta'], array( 'meta_value' => $new ), array( $pk => (int) $m['mid'] ) ) || $done; // phpcs:ignore WordPress.DB.SlowDBQuery
 			}
 		}
-		$wpdb->query( "DELETE FROM `{$t['notemeta']}` WHERE comment_id IN ( SELECT comment_ID FROM `{$t['notes']}` WHERE comment_post_ID IN ({$in}) AND comment_type = 'order_note' )" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "DELETE m FROM `{$t['notemeta']}` m INNER JOIN `{$t['notes']}` n ON n.comment_ID = m.comment_id WHERE n.comment_post_ID IN ({$in}) AND n.comment_type = 'order_note'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		$done = (bool) $wpdb->query( "DELETE FROM `{$t['notes']}` WHERE comment_post_ID IN ({$in}) AND comment_type = 'order_note'" ) || $done; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		// The mark WooCommerce leaves on an anonymised order.
 		if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM `{$t['meta']}` WHERE {$key} = %d AND meta_key = '_anonymized' LIMIT 1", $order_id ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared

@@ -4,7 +4,7 @@ Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.3.3
+Stable tag: 0.3.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -115,6 +115,13 @@ Each batch runs in one database transaction and every row count is checked befor
 4. Archived orders found by the normal WooCommerce order search.
 
 == Changelog ==
+
+= 0.3.4 =
+* Fix: on shops with more than 20,000 matching orders the preview stopped counting at 20,000. Now it counts them all.
+* Fix: if more than 100,000 old orders in a row had to stay live (for example subscription renewals), the run ended without reaching the orders after them.
+* Faster on big shops: with MariaDB before 11.1 or MySQL before 8.0.21, each batch read the whole table of order item details before removing its rows. In our test shop with 101,000 orders (MariaDB 10.11), archiving 1,000 orders went from about 28 to about 6 seconds.
+* Faster on big shops with the classic storage: search in the archive, and the checks on what a customer spent and bought.
+* Tested with 101,000 orders, on PHP 7.4 and 8.3, with HPOS and with the classic storage.
 
 = 0.3.3 =
 * Fix (privacy): after an erasure request, archived orders still had the customer's name, address and e-mail in the address index WooCommerce keeps for its order search, and the order notes. Now they are removed, together with the payer details saved by payment plugins, as WooCommerce does for live orders. After the update, archived orders that were already anonymised are cleaned once in the background, also if you restored them since. Orders WooCommerce anonymised itself were not affected.

@@ -61,6 +61,18 @@ class Nextial_OA_Customer {
 	}
 
 	/**
+	 * Classic archive: orders with this value in their metadata. Asked before
+	 * anything else about them: in one joined query some databases read the
+	 * whole archive.
+	 *
+	 * @return int[]
+	 */
+	private static function classic_ids( array $s, $meta_key, $value ) {
+		global $wpdb;
+		return array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT post_id FROM `{$s['meta']}` WHERE meta_key = %s AND meta_value = %s", $meta_key, $value ) ) );
+	}
+
+	/**
 	 * "Has this customer bought this product?": yes if an archived order says
 	 * so, otherwise WooCommerce goes on and looks at the live orders.
 	 */
@@ -94,15 +106,14 @@ class Nextial_OA_Customer {
 		}
 		$who = array();
 		if ( $s['legacy'] ) {
-			if ( $user_id ) {
-				$who[] = $wpdb->prepare( "( w.meta_key = '_customer_user' AND w.meta_value = %s )", (string) $user_id );
-			}
-			if ( $email ) {
-				$who[] = $wpdb->prepare( "( w.meta_key = '_billing_email' AND w.meta_value = %s )", $email );
-			}
-			$from = "`{$s['orders']}` o INNER JOIN `{$s['meta']}` w ON w.post_id = o.ID AND ( " . implode( ' OR ', $who ) . " ) INNER JOIN `{$s['items']}` i ON i.order_id = o.ID";
-			$cond = "o.post_type = 'shop_order' AND o.post_status IN (" . self::paid() . ')';
+			$mine = array_merge(
+				$user_id ? self::classic_ids( $s, '_customer_user', (string) $user_id ) : array(),
+				$email ? self::classic_ids( $s, '_billing_email', $email ) : array()
+			);
+			$from = "`{$s['orders']}` o INNER JOIN `{$s['items']}` i ON i.order_id = o.ID";
+			$cond = "o.post_type = 'shop_order' AND o.post_status IN (" . self::paid() . ')' . Nextial_OA_Archiver::in_sql( 'o.ID', array_unique( $mine ), true );
 		} else {
+			$mine = true;
 			if ( $user_id ) {
 				$who[] = $wpdb->prepare( 'o.customer_id = %d', $user_id );
 			}
@@ -112,7 +123,8 @@ class Nextial_OA_Customer {
 			$from = "`{$s['orders']}` o INNER JOIN `{$s['items']}` i ON i.order_id = o.id";
 			$cond = "o.type = 'shop_order' AND o.status IN (" . self::paid() . ') AND ( ' . implode( ' OR ', $who ) . ' )';
 		}
-		$ids = array_map( 'intval', $wpdb->get_col( "SELECT DISTINCT m.meta_value FROM {$from} INNER JOIN `{$s['itemmeta']}` m ON m.order_item_id = i.order_item_id AND m.meta_key IN ('_product_id','_variation_id') AND m.meta_value <> '0' WHERE {$cond}" ) );
+		// No orders at all: no condition on the IDs either, so do not ask.
+		$ids = $mine ? array_map( 'intval', $wpdb->get_col( "SELECT DISTINCT m.meta_value FROM {$from} INNER JOIN `{$s['itemmeta']}` m ON m.order_item_id = i.order_item_id AND m.meta_key IN ('_product_id','_variation_id') AND m.meta_value <> '0' WHERE {$cond}" ) ) : array();
 		set_transient( $key, array( 'v' => $version, 'p' => $ids ), DAY_IN_SECONDS );
 		return $ids;
 	}
@@ -125,9 +137,15 @@ class Nextial_OA_Customer {
 		if ( ! $s || ! $id ) {
 			return $sql;
 		}
-		$archived = $s['legacy']
-			? $wpdb->prepare( "SELECT SUM(t.meta_value) FROM `{$s['orders']}` o INNER JOIN `{$s['meta']}` w ON w.post_id = o.ID AND w.meta_key = '_customer_user' AND w.meta_value = %s INNER JOIN `{$s['meta']}` t ON t.post_id = o.ID AND t.meta_key = '_order_total' WHERE o.post_type = 'shop_order' AND o.post_status IN (" . self::paid() . ')', (string) $id )
-			: $wpdb->prepare( "SELECT SUM(total_amount) FROM `{$s['orders']}` WHERE type = 'shop_order' AND customer_id = %d AND status IN (" . self::paid() . ')', $id );
+		if ( $s['legacy'] ) {
+			$mine = self::classic_ids( $s, '_customer_user', (string) $id );
+			if ( ! $mine ) {
+				return $sql;
+			}
+			$archived = "SELECT SUM(t.meta_value) FROM `{$s['orders']}` o INNER JOIN `{$s['meta']}` t ON t.post_id = o.ID AND t.meta_key = '_order_total' WHERE o.post_type = 'shop_order' AND o.post_status IN (" . self::paid() . ')' . Nextial_OA_Archiver::in_sql( 'o.ID', $mine, true );
+		} else {
+			$archived = $wpdb->prepare( "SELECT SUM(total_amount) FROM `{$s['orders']}` WHERE type = 'shop_order' AND customer_id = %d AND status IN (" . self::paid() . ')', $id );
+		}
 		$sum = (float) $wpdb->get_var( $archived );
 		if ( ! $sum ) {
 			return $sql;

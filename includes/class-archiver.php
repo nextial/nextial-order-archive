@@ -30,6 +30,9 @@ class Nextial_OA_Archiver {
 
 	const ARCHIVE_PREFIX = 'nxoa_';
 
+	/** Orders read per query while counting for the preview. */
+	const PREVIEW_PAGE = 20000;
+
 	/** Statuses that may be archived (without the wc- prefix). */
 	const ALLOWED_STATUSES = array( 'completed', 'refunded', 'cancelled', 'failed', 'pending', 'checkout-draft' );
 
@@ -287,14 +290,14 @@ class Nextial_OA_Archiver {
 			'restored'     => 0,
 		);
 		$keep     = array();
-		$offset   = 0;
+		$after    = ''; // Go on after the last order looked at (date, then ID).
 		$chunk    = 500;
-		$reason   = self::reason_sql();
-		while ( count( $keep ) < $limit && $offset < 100000 ) {
+		$why_sql  = self::reason_sql();
+		while ( count( $keep ) < $limit ) {
 			$rows = $wpdb->get_results(
-				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in holds one %s per status; $reason is built from table names and a prepared date.
-					"SELECT o.{$c['id']} AS id, {$reason} AS reason FROM {$orders} o WHERE o.{$c['type']} = 'shop_order' AND o.{$c['status']} IN ({$in}) AND o.{$c['date']} < %s ORDER BY o.{$c['date']} ASC, o.{$c['id']} ASC LIMIT %d OFFSET %d",
-					array_merge( $wc_statuses, array( $cutoff, $chunk, $offset ) )
+				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in holds one %s per status; $why_sql and $after are built from table names and prepared values.
+					"SELECT o.{$c['id']} AS id, o.{$c['date']} AS created, {$why_sql['reason']} AS reason FROM {$orders} o {$why_sql['join']} WHERE o.{$c['type']} = 'shop_order' AND o.{$c['status']} IN ({$in}) AND o.{$c['date']} < %s{$after} ORDER BY o.{$c['date']} ASC, o.{$c['id']} ASC LIMIT %d",
+					array_merge( $wc_statuses, array( $cutoff, $chunk ) )
 				),
 				ARRAY_A
 			);
@@ -312,7 +315,9 @@ class Nextial_OA_Archiver {
 					break;
 				}
 			}
-			$offset += $chunk;
+			$last  = end( $rows );
+			$after = $wpdb->prepare( " AND ( o.{$c['date']} > %s OR ( o.{$c['date']} = %s AND o.{$c['id']} > %d ) )", $last['created'], $last['created'], $last['id'] );
+			$chunk = min( 5000, $chunk * 2 ); // Many orders kept live in a row: look further ahead.
 		}
 		return array(
 			'ids'      => $keep,
@@ -343,9 +348,12 @@ class Nextial_OA_Archiver {
 	}
 
 	/**
-	 * The built-in exclusion rules as one SQL expression on alias `o`
-	 * (same order as exclusion_reason()): 'subscription', 'restored',
-	 * 'downloads' or ''. One query for many orders instead of 3–4 per order.
+	 * The built-in exclusion rules in SQL, for orders with alias `o` (same
+	 * order as exclusion_reason()): 'subscription', 'restored', 'downloads'
+	 * or ''. The few orders to keep are read once and joined, instead of
+	 * looking up every order: seconds become milliseconds on a big shop.
+	 *
+	 * @return array{reason:string, join:string}
 	 */
 	private static function reason_sql() {
 		global $wpdb;
@@ -355,13 +363,17 @@ class Nextial_OA_Archiver {
 		$m    = $t['meta']['table'];
 		$k    = $c['meta_key'];
 		$perm = $wpdb->prefix . 'woocommerce_downloadable_product_permissions';
-		$sub  = "( EXISTS (SELECT 1 FROM `{$o}` s WHERE s.{$c['type']} = 'shop_subscription' AND s.{$c['parent']} = o.{$c['id']}) OR EXISTS (SELECT 1 FROM `{$m}` sm WHERE sm.{$k} = o.{$c['id']} AND sm.meta_key IN ('_subscription_renewal','_subscription_resubscribe','_subscription_switch')) )";
-		$res  = "EXISTS (SELECT 1 FROM `{$m}` rm WHERE rm.{$k} = o.{$c['id']} AND rm.meta_key = '_nextial_oa_restored')";
-		$dl   = '0';
+		$when = "WHEN ks.id IS NOT NULL THEN 'subscription' WHEN kr.id IS NOT NULL THEN 'restored'";
+		$join = "LEFT JOIN (SELECT {$k} AS id FROM `{$m}` WHERE meta_key IN ('_subscription_renewal','_subscription_resubscribe','_subscription_switch') UNION SELECT {$c['parent']} FROM `{$o}` WHERE {$c['type']} = 'shop_subscription') ks ON ks.id = o.{$c['id']}"
+			. " LEFT JOIN (SELECT DISTINCT {$k} AS id FROM `{$m}` WHERE meta_key = '_nextial_oa_restored') kr ON kr.id = o.{$c['id']}";
 		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $perm ) ) === $perm ) {
-			$dl = $wpdb->prepare( "EXISTS (SELECT 1 FROM `{$perm}` d WHERE d.order_id = o.{$c['id']} AND ( d.access_expires IS NULL OR d.access_expires > %s ))", gmdate( 'Y-m-d H:i:s' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$when .= " WHEN kd.id IS NOT NULL THEN 'downloads'";
+			$join .= $wpdb->prepare( " LEFT JOIN (SELECT DISTINCT order_id AS id FROM `{$perm}` WHERE access_expires IS NULL OR access_expires > %s) kd ON kd.id = o.{$c['id']}", gmdate( 'Y-m-d H:i:s' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		}
-		return "CASE WHEN {$sub} THEN 'subscription' WHEN {$res} THEN 'restored' WHEN {$dl} THEN 'downloads' ELSE '' END";
+		return array(
+			'reason' => "CASE {$when} ELSE '' END",
+			'join'   => $join,
+		);
 	}
 
 	/**
@@ -460,26 +472,28 @@ class Nextial_OA_Archiver {
 		$wc_statuses = self::db_statuses( $statuses );
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - max( 0, (int) ( $rule['older_than_days'] ?? 365 ) ) * DAY_IN_SECONDS );
 		$in     = implode( ',', array_fill( 0, count( $wc_statuses ), '%s' ) );
-		$reason = self::reason_sql();
-		$rows   = $wpdb->get_results(
-			$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- see candidates().
-				"SELECT o.{$c['id']} AS id, {$reason} AS reason FROM {$orders} o WHERE o.{$c['type']} = 'shop_order' AND o.{$c['status']} IN ({$in}) AND o.{$c['date']} < %s ORDER BY o.{$c['date']} ASC LIMIT 20000",
-				array_merge( $wc_statuses, array( $cutoff ) )
-			),
-			ARRAY_A
-		);
-		$ids          = array();
-		$out['total'] = count( $rows );
-		foreach ( $rows as $row ) {
-			$ids[] = (int) $row['id'];
-			$why   = self::final_reason( (int) $row['id'], (string) $row['reason'] );
-			if ( $why ) {
-				$out['excluded'][ $why ] = ( $out['excluded'][ $why ] ?? 0 ) + 1;
-			} else {
-				++$out['archivable'];
+		$why_sql = self::reason_sql();
+		$last   = 0;
+		do { // In pages, so a big shop is counted to the end.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- see candidates().
+					"SELECT o.{$c['id']} AS id, {$why_sql['reason']} AS reason FROM {$orders} o {$why_sql['join']} WHERE o.{$c['type']} = 'shop_order' AND o.{$c['status']} IN ({$in}) AND o.{$c['date']} < %s AND o.{$c['id']} > %d ORDER BY o.{$c['id']} ASC LIMIT %d",
+					array_merge( $wc_statuses, array( $cutoff, $last, self::PREVIEW_PAGE ) )
+				),
+				ARRAY_A
+			);
+			$out['total'] += count( $rows );
+			foreach ( $rows as $row ) {
+				$last = (int) $row['id'];
+				$why  = self::final_reason( $last, (string) $row['reason'] );
+				if ( $why ) {
+					$out['excluded'][ $why ] = ( $out['excluded'][ $why ] ?? 0 ) + 1;
+				} else {
+					++$out['archivable'];
+				}
 			}
-		}
-		if ( $ids ) {
+		} while ( count( $rows ) === self::PREVIEW_PAGE );
+		if ( $out['total'] ) {
 			$range         = $wpdb->get_row(
 				$wpdb->prepare( "SELECT MIN({$c['date']}) AS a, MAX({$c['date']}) AS b FROM {$orders} WHERE {$c['type']} = 'shop_order' AND {$c['status']} IN ({$in}) AND {$c['date']} < %s", array_merge( $wc_statuses, array( $cutoff ) ) ),
 				ARRAY_A
@@ -594,9 +608,18 @@ class Nextial_OA_Archiver {
 			$counts[ $k ] = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$src[ $k ]}` WHERE {$where[ $k ]}" );
 		}
 
+		$delete = array();
+		foreach ( $t as $k => $def ) {
+			$delete[ $k ] = "DELETE FROM `{$src[ $k ]}` WHERE {$where[ $k ]}";
+		}
+		// Joined, not "IN (SELECT …)": in a DELETE, MariaDB before 11.1 and MySQL
+		// before 8.0.21 would read the whole live table for every batch.
+		$delete['itemmeta'] = "DELETE m FROM `{$src['itemmeta']}` m INNER JOIN `{$src['items']}` i ON i.order_item_id = m.order_item_id WHERE i.order_id IN ({$all_sql})";
+		$delete['notemeta'] = "DELETE m FROM `{$src['notemeta']}` m INNER JOIN `{$src['notes']}` n ON n.comment_ID = m.comment_id WHERE n.comment_type = 'order_note' AND n.comment_post_ID IN ({$all_sql})";
+
 		$fail = '';
 		for ( $attempt = 1; $attempt <= 3; $attempt++ ) {
-			$fail = self::transaction( $t, $src, $dst, $where, $counts );
+			$fail = self::transaction( $t, $src, $dst, $where, $counts, $delete );
 			if ( '' === $fail || ! preg_match( '/deadlock|lock wait timeout/i', $fail ) ) {
 				break;
 			}
@@ -638,7 +661,7 @@ class Nextial_OA_Archiver {
 	 * Copy, check, delete, inside one transaction. Returns '' on success
 	 * (committed) or the reason it was rolled back.
 	 */
-	private static function transaction( array $t, array $src, array $dst, array $where, array $counts ) {
+	private static function transaction( array $t, array $src, array $dst, array $where, array $counts, array $delete ) {
 		global $wpdb;
 		$wpdb->query( 'START TRANSACTION' );
 		foreach ( $t as $k => $def ) {
@@ -651,7 +674,7 @@ class Nextial_OA_Archiver {
 			}
 		}
 		foreach ( array_intersect( array( 'itemmeta', 'notemeta', 'items', 'notes', 'meta', 'addresses', 'operational', 'orders' ), array_keys( $t ) ) as $k ) {
-			$res = $wpdb->query( "DELETE FROM `{$src[ $k ]}` WHERE {$where[ $k ]}" );
+			$res = $wpdb->query( $delete[ $k ] );
 			if ( false === $res || (int) $res !== $counts[ $k ] ) {
 				$err = sprintf( 'Delete check failed for %s (expected %d rows, deleted %s). %s', $k, $counts[ $k ], var_export( $res, true ), $wpdb->last_error ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
 				$wpdb->query( 'ROLLBACK' );
@@ -706,27 +729,14 @@ class Nextial_OA_Archiver {
 		if ( '' === $term ) {
 			return $wpdb->get_results( $wpdb->prepare( $sql . " ORDER BY {$q['date']} DESC LIMIT %d", $limit ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		}
-		$like = '%' . $wpdb->esc_like( $term ) . '%';
-		return $wpdb->get_results(
-			$wpdb->prepare(
-				$sql . " AND {$q['match']} ORDER BY {$q['date']} DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-				ctype_digit( ltrim( $term, '#' ) ) ? (int) ltrim( $term, '#' ) : 0,
-				$like,
-				$like,
-				$like,
-				$like,
-				$limit
-			),
-			ARRAY_A
-		);
+		return $wpdb->get_results( $sql . ' AND ' . self::match_sql( $term ) . " ORDER BY {$q['date']} DESC LIMIT " . (int) $limit, ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/**
 	 * SQL pieces to list and search archived orders in the current storage,
-	 * or null when there is no archive yet. "match" takes 5 placeholders:
-	 * order ID, then the same LIKE pattern 4 times.
+	 * or null when there is no archive yet.
 	 *
-	 * @return array{fields:string, from:string, type:string, id:string, date:string, match:string}|null
+	 * @return array{fields:string, from:string, type:string, id:string, date:string}|null
 	 */
 	private static function archived_query() {
 		global $wpdb;
@@ -746,7 +756,6 @@ class Nextial_OA_Archiver {
 				'type'   => "o.post_type = 'shop_order'",
 				'id'     => 'o.ID',
 				'date'   => 'o.post_date_gmt',
-				'match'  => "( o.ID = %d OR em.meta_value LIKE %s OR fn.meta_value LIKE %s OR ln.meta_value LIKE %s OR CONCAT(fn.meta_value, ' ', ln.meta_value) LIKE %s )",
 			);
 		}
 		$o = self::archive_table( $wpdb->prefix . 'wc_orders' );
@@ -760,8 +769,34 @@ class Nextial_OA_Archiver {
 			'type'   => "o.type = 'shop_order'",
 			'id'     => 'o.id',
 			'date'   => 'o.date_created_gmt',
-			'match'  => "( o.id = %d OR o.billing_email LIKE %s OR ba.first_name LIKE %s OR ba.last_name LIKE %s OR CONCAT(ba.first_name, ' ', ba.last_name) LIKE %s )",
 		);
+	}
+
+	/**
+	 * Condition for archived_query(): order number, or part of the e-mail, of
+	 * the first or last name, or of "first last".
+	 *
+	 * @param string $term Search term, not empty and trimmed.
+	 */
+	private static function match_sql( $term ) {
+		global $wpdb;
+		$id   = ctype_digit( ltrim( $term, '#' ) ) ? (int) ltrim( $term, '#' ) : 0;
+		$like = '%' . $wpdb->esc_like( $term ) . '%';
+		if ( ! self::is_legacy() ) {
+			return $wpdb->prepare( "( o.id = %d OR o.billing_email LIKE %s OR ba.first_name LIKE %s OR ba.last_name LIKE %s OR CONCAT(ba.first_name, ' ', ba.last_name) LIKE %s )", $id, $like, $like, $like, $like );
+		}
+		// Classic storage: find the metadata rows first. Reading them order by
+		// order takes seconds on a big archive.
+		$pm  = self::archive_table( $wpdb->postmeta );
+		$sql = $wpdb->prepare( "o.ID = %d OR o.ID IN (SELECT post_id FROM `{$pm}` WHERE meta_key IN ('_billing_email','_billing_first_name','_billing_last_name') AND meta_value LIKE %s)", $id, $like );
+		for ( $at = strpos( $term, ' ' ); false !== $at; $at = strpos( $term, ' ', $at + 1 ) ) {
+			$sql .= $wpdb->prepare(
+				" OR o.ID IN (SELECT f.post_id FROM `{$pm}` f INNER JOIN `{$pm}` l ON l.post_id = f.post_id AND l.meta_key = '_billing_last_name' AND l.meta_value LIKE %s WHERE f.meta_key = '_billing_first_name' AND f.meta_value LIKE %s)",
+				$wpdb->esc_like( substr( $term, $at + 1 ) ) . '%',
+				'%' . $wpdb->esc_like( substr( $term, 0, $at ) )
+			);
+		}
+		return "( {$sql} )";
 	}
 
 	/**
@@ -789,21 +824,7 @@ class Nextial_OA_Archiver {
 		if ( '' === $term ) {
 			return array_map( 'intval', $wpdb->get_col( $wpdb->prepare( $sql . " ORDER BY {$q['date']} DESC, {$q['id']} DESC LIMIT %d", $limit ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 		}
-		$like = '%' . $wpdb->esc_like( $term ) . '%';
-		return array_map(
-			'intval',
-			$wpdb->get_col(
-				$wpdb->prepare(
-					$sql . " AND {$q['match']} ORDER BY {$q['date']} DESC, {$q['id']} DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-					ctype_digit( ltrim( $term, '#' ) ) ? (int) ltrim( $term, '#' ) : 0,
-					$like,
-					$like,
-					$like,
-					$like,
-					$limit
-				)
-			)
-		);
+		return array_map( 'intval', $wpdb->get_col( $sql . ' AND ' . self::match_sql( $term ) . " ORDER BY {$q['date']} DESC, {$q['id']} DESC LIMIT " . (int) $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 	}
 
 	/** Address fields kept per address type (same names as HPOS columns). */
