@@ -4,7 +4,7 @@ Tags: archive orders, old orders, hpos, database cleanup, wp_postmeta
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.3.5
+Stable tag: 0.3.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -115,6 +115,10 @@ Each batch runs in one database transaction and every row count is checked befor
 4. Archived orders found by the normal WooCommerce order search.
 
 == Changelog ==
+
+= 0.3.6 =
+* Fix: with MySQL 8, the size of the archive tables on the Order Archive page could be up to 24 hours old. Now it is the current size. MariaDB was not affected.
+* Tested with WooCommerce 11.4.2 and MySQL 8.0.
 
 = 0.3.5 =
 * Fix: two shops on the same database server that archived or restored at the same moment waited for each other, and after 15 seconds one of them reported an error for that batch. Now each shop only waits for its own runs. With Order Archive Pro this needs Pro 0.7.6.
